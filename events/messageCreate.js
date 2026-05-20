@@ -1,6 +1,57 @@
+const { MessageEmbed } = require('discord.js');
+
 module.exports = {
   name: 'messageCreate',
   async execute(message) {
+    const HONEYPOT_CHANNEL_ID = '1506584557460389888';
+    const LOG_CHANNEL_ID = '694946864948314222';
+    const TIMEOUT_DURATION = 28 * 24 * 60 * 60 * 1000; // 28 days
+
+    if (message.channelId === HONEYPOT_CHANNEL_ID && !message.author.bot) {
+      try {
+        await message.delete();
+      } catch (err) {
+        console.error('Failed to delete honeypot message:', err);
+      }
+
+      let timedOut = false;
+      let errorMsg = null;
+      if (message.member) {
+        try {
+          await message.member.timeout(TIMEOUT_DURATION, 'Triggered honeypot channel');
+          timedOut = true;
+        } catch (err) {
+          errorMsg = err.message;
+          console.error(`Failed to timeout user ${message.author.tag}:`, err);
+        }
+      } else {
+        errorMsg = 'Member object not found';
+      }
+
+      try {
+        const logChannel = message.guild.channels.cache.get(LOG_CHANNEL_ID);
+        if (logChannel) {
+          const embed = new MessageEmbed()
+            .setTitle('🚨 Honeypot Triggered')
+            .setColor('#FF0000')
+            .setDescription(`A user triggered the honeypot channel (<#${HONEYPOT_CHANNEL_ID}>).`)
+            .addField('User', `${message.author.tag} (<@${message.author.id}>)`)
+            .addField('User ID', message.author.id)
+            .addField('Action Taken', timedOut ? 'Timed out for 28 days' : `Timeout failed: ${errorMsg}`)
+            .addField('Message Content', message.content || '*No text content*')
+            .setTimestamp();
+
+          await logChannel.send({ embeds: [embed] });
+        } else {
+          console.error('Honeypot log channel not found in cache.');
+        }
+      } catch (err) {
+        console.error('Failed to send honeypot log:', err);
+      }
+
+      return;
+    }
+
     let urlRegex = new RegExp(
       /https?:\/\/(www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_\+.~#?&//=]*)/
     );
