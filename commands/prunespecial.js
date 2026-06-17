@@ -1,11 +1,10 @@
-const { SlashCommandBuilder } = require('@discordjs/builders');
-const axios = require('axios');
-require('dotenv').config();
+const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('prunespecial')
     .setDescription('Delete multiple messages without url or image')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addIntegerOption((option) =>
       option
         .setName('messages')
@@ -13,7 +12,7 @@ module.exports = {
         .setRequired(true)
     ),
   async execute(interaction) {
-    if (!interaction.memberPermissions.has('ADMINISTRATOR')) {
+    if (!interaction.memberPermissions.has(PermissionFlagsBits.Administrator)) {
       interaction.reply('You do not have enough permission!');
       return;
     }

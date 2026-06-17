@@ -1,21 +1,70 @@
+const testimonial = require('../commands/testimonial');
+const setconfig = require('../commands/setconfig');
+const ticketmsg = require('../commands/ticketmsg');
+const setsupport = require('../commands/setsupport');
+const setclosemsg = require('../commands/setclosemsg');
+const tickets = require('../lib/tickets');
+
+async function reportError(interaction, err) {
+  console.error(err);
+  const payload = {
+    content: 'An error occurred while handling that interaction.',
+    ephemeral: true,
+  };
+  try {
+    if (interaction.replied || interaction.deferred) await interaction.followUp(payload);
+    else await interaction.reply(payload);
+  } catch {
+    /* interaction already gone (e.g. modal timeout) */
+  }
+}
+
 module.exports = {
   name: 'interactionCreate',
   async execute(interaction) {
-    if (!interaction.isCommand()) return;
-
-    const command = interaction.client.commands.get(interaction.commandName);
-
-    if (!command) return;
-
     try {
-      await command.execute(interaction);
-    } catch (err) {
-      if (err) console.error(err);
+      // --- Slash commands ---
+      if (interaction.isChatInputCommand()) {
+        const command = interaction.client.commands.get(interaction.commandName);
+        if (!command) return;
+        return await command.execute(interaction);
+      }
 
-      await interaction.reply({
-        content: 'An error occurred while executing that command.',
-        ephemeral: true,
-      });
+      // --- String select (testimonial product picker) ---
+      if (interaction.isStringSelectMenu()) {
+        if (interaction.customId === testimonial.ids.PRODUCT_SELECT) {
+          return await testimonial.handleSelect(interaction);
+        }
+        return;
+      }
+
+      // --- Channel select (/setconfig guided pickers) ---
+      if (interaction.isChannelSelectMenu()) {
+        if (interaction.customId.startsWith(setconfig.ids.PREFIX)) {
+          return await setconfig.handleSelect(interaction);
+        }
+        return;
+      }
+
+      // --- Buttons (ticket panel) ---
+      if (interaction.isButton()) {
+        if (interaction.customId === tickets.ids.CREATE_BTN) return await tickets.handleCreate(interaction);
+        if (interaction.customId === tickets.ids.CLOSE_BTN) return await tickets.handleClose(interaction);
+        return;
+      }
+
+      // --- Modal submits ---
+      if (interaction.isModalSubmit()) {
+        if (interaction.customId.startsWith(testimonial.ids.MODAL_PREFIX)) {
+          return await testimonial.handleModal(interaction);
+        }
+        if (interaction.customId === ticketmsg.ids.MODAL) return await ticketmsg.handleModal(interaction);
+        if (interaction.customId === setsupport.ids.MODAL) return await setsupport.handleModal(interaction);
+        if (interaction.customId === setclosemsg.ids.MODAL) return await setclosemsg.handleModal(interaction);
+        return;
+      }
+    } catch (err) {
+      await reportError(interaction, err);
     }
   },
 };

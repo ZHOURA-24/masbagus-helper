@@ -1,11 +1,12 @@
-const { MessageEmbed } = require('discord.js');
+const { EmbedBuilder } = require('discord.js');
+const config = require('../config');
 
 module.exports = {
   name: 'messageCreate',
   async execute(message) {
-    const HONEYPOT_CHANNEL_ID = '1506584557460389888';
-    const LOG_CHANNEL_ID = '694946864948314222';
-    const TIMEOUT_DURATION = 28 * 24 * 60 * 60 * 1000; // 28 days
+    const HONEYPOT_CHANNEL_ID = config.channels.honeypot;
+    const LOG_CHANNEL_ID = config.channels.log;
+    const TIMEOUT_DURATION = config.honeypotTimeoutMs;
 
     if (message.channelId === HONEYPOT_CHANNEL_ID && !message.author.bot) {
       try {
@@ -31,14 +32,16 @@ module.exports = {
       try {
         const logChannel = message.guild.channels.cache.get(LOG_CHANNEL_ID);
         if (logChannel) {
-          const embed = new MessageEmbed()
+          const embed = new EmbedBuilder()
             .setTitle('🚨 Honeypot Triggered')
             .setColor('#FF0000')
             .setDescription(`A user triggered the honeypot channel (<#${HONEYPOT_CHANNEL_ID}>).`)
-            .addField('User', `${message.author.tag} (<@${message.author.id}>)`)
-            .addField('User ID', message.author.id)
-            .addField('Action Taken', timedOut ? 'Timed out for 28 days' : `Timeout failed: ${errorMsg}`)
-            .addField('Message Content', message.content || '*No text content*')
+            .addFields(
+              { name: 'User', value: `${message.author.tag} (<@${message.author.id}>)` },
+              { name: 'User ID', value: message.author.id },
+              { name: 'Action Taken', value: timedOut ? 'Timed out for 28 days' : `Timeout failed: ${errorMsg}` },
+              { name: 'Message Content', value: message.content || '*No text content*' }
+            )
             .setTimestamp();
 
           await logChannel.send({ embeds: [embed] });
@@ -56,16 +59,7 @@ module.exports = {
       /https?:\/\/(www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_\+.~#?&//=]*)/
     );
     let codeRegex = new RegExp('```', 'g');
-    const SHARING_CHANNELS = [
-      '690042077303930894',
-      '968721545054810152',
-      '817182866252234762',
-      '817183333149573171',
-      '817205303170695208',
-      '835011845072224256',
-      '821591833662324736',
-      '954264028572688404',
-    ];
+    const SHARING_CHANNELS = config.channels.sharing;
     if (SHARING_CHANNELS.includes(message.channelId) && !message.author.bot) {
       if (
         !urlRegex.test(message.content) &&
@@ -80,7 +74,7 @@ module.exports = {
           .then((msg) => setTimeout(() => msg.delete(), 5000));
       }
     }
-    const TAKEROLE = ['833603821149224980'];
+    const TAKEROLE = config.channels.takeRole;
     if (TAKEROLE.includes(message.channelId) && !message.author.bot) {
       if (
         message.content.toLowerCase() == 'english' ||
@@ -89,12 +83,12 @@ module.exports = {
         setTimeout(() => message.delete(), 15000);
         if (message.content.toLowerCase() == 'english') {
           let role = await message.guild.roles.cache.find(
-            (role) => role.name === 'English'
+            (role) => role.name === config.roles.english
           );
           message.member.roles.add(role);
         } else if (message.content.toLowerCase() == 'indonesia') {
           let role = message.guild.roles.cache.find(
-            (role) => role.name === 'Indonesia'
+            (role) => role.name === config.roles.indonesia
           );
           message.member.roles.add(role);
         }
