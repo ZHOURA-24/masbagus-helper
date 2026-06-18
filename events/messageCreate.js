@@ -1,12 +1,25 @@
 const { EmbedBuilder } = require('discord.js');
 const config = require('../config');
+const { getConfig } = require('../lib/api');
 
 module.exports = {
   name: 'messageCreate',
   async execute(message) {
-    const HONEYPOT_CHANNEL_ID = config.channels.honeypot;
-    const LOG_CHANNEL_ID = config.channels.log;
     const TIMEOUT_DURATION = config.honeypotTimeoutMs;
+
+    // Honeypot + log channels come from the backend config (set via /setconfig),
+    // falling back to the hardcoded config.js values if the API has none.
+    let HONEYPOT_CHANNEL_ID = config.channels.honeypot;
+    let LOG_CHANNEL_ID = config.channels.log;
+    if (message.guild && !message.author.bot) {
+      try {
+        const cfg = await getConfig(message.guild.id);
+        if (cfg.honeypot_channel_id) HONEYPOT_CHANNEL_ID = cfg.honeypot_channel_id;
+        if (cfg.honeypot_log_channel_id) LOG_CHANNEL_ID = cfg.honeypot_log_channel_id;
+      } catch {
+        /* keep config.js fallback */
+      }
+    }
 
     if (message.channelId === HONEYPOT_CHANNEL_ID && !message.author.bot) {
       try {

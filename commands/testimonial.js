@@ -116,6 +116,17 @@ module.exports = {
     // Mirror to the configured testimonial channel (local setting), best-effort.
     const { testimonialChannelId } = getGuild(interaction.guildId);
     if (!testimonialChannelId) return;
+
+    // Resolve the product name for the embed (best-effort).
+    let productName = `Product #${productId}`;
+    try {
+      const products = await listProducts(interaction.guildId);
+      const match = products.find((p) => String(p.id) === String(productId));
+      if (match) productName = match.title;
+    } catch {
+      /* keep fallback */
+    }
+
     try {
       const channel = await interaction.guild.channels.fetch(testimonialChannelId);
       if (!channel || !channel.isTextBased()) return;
@@ -129,7 +140,10 @@ module.exports = {
         })
         .setTitle('New Review')
         .setDescription(comment)
-        .addFields({ name: 'Rating', value: stars })
+        .addFields(
+          { name: 'Product', value: productName, inline: true },
+          { name: 'Rating', value: stars, inline: true }
+        )
         .setTimestamp();
       await channel.send({ embeds: [embed] });
     } catch (err) {

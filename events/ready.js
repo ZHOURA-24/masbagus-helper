@@ -66,14 +66,17 @@ async function postHoneypotWarning(client) {
   }
 }
 
-// Presence shows total members across every guild the bot is in.
-function updatePresence(client) {
-  let members = 0;
-  for (const guild of client.guilds.cache.values()) members += guild.memberCount || 0;
-  client.user.setPresence({
-    activities: [{ name: `${members} members`, type: ActivityType.Watching }],
-    status: 'online',
-  });
+// Rotating presence messages.
+const PRESENCES = [
+  { name: 'Supporting Indonesian Creators', type: ActivityType.Watching },
+  { name: 'Visit masbagus.id', type: ActivityType.Playing },
+];
+let presenceIndex = 0;
+
+function rotatePresence(client) {
+  const activity = PRESENCES[presenceIndex % PRESENCES.length];
+  presenceIndex += 1;
+  client.user.setPresence({ activities: [activity], status: 'online' });
 }
 
 module.exports = {
@@ -82,7 +85,8 @@ module.exports = {
   async execute(client, commands) {
     await registerCommands(client, commands);
     await postHoneypotWarning(client);
-    updatePresence(client);
-    setInterval(() => updatePresence(client), 10000);
+    rotatePresence(client);
+    // 15s avoids the gateway presence-update rate limit (~5/min).
+    setInterval(() => rotatePresence(client), 15000);
   },
 };
