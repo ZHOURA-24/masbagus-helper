@@ -1,6 +1,8 @@
 require('dotenv').config();
 const { REST, Routes, EmbedBuilder, ActivityType } = require('discord.js');
 const config = require('../config');
+const { startReminderCron } = require('../lib/ticketReminder');
+
 
 // Register slash commands. In production: once globally. Otherwise: to every
 // guild the bot is currently in (instant availability, no fixed GUILD_ID needed).
@@ -88,5 +90,7 @@ module.exports = {
     rotatePresence(client);
     // 15s avoids the gateway presence-update rate limit (~5/min).
     setInterval(() => rotatePresence(client), 15000);
+    startReminderCron(client);
   },
 };
+
