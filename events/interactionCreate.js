@@ -4,7 +4,7 @@ const ticketmsg = require('../commands/ticketmsg');
 const setsupport = require('../commands/setsupport');
 const setclosemsg = require('../commands/setclosemsg');
 const tickets = require('../lib/tickets');
-const { startGiveaway } = require('../utils/giveaway');
+const { startGiveaway, joinGiveaway } = require('../utils/giveaway');
 
 async function reportError(interaction, err) {
   console.error(err);
@@ -67,7 +67,15 @@ module.exports = {
           const winners = interaction.fields.getTextInputValue('giveaway_winners');
           const prize = interaction.fields.getTextInputValue('giveaway_prize');
           const description = interaction.fields.getTextInputValue('giveaway_description');
-          return await startGiveaway(interaction, duration, winners, prize, description);
+          const code = interaction.fields.getTextInputValue('giveaway_code').trim();
+          return await startGiveaway(interaction, duration, winners, prize, description, code);
+        }
+        if (interaction.customId === 'joingiveaway_modal') {
+          const code = interaction.fields.getTextInputValue('giveaway_code').trim();
+          const winners = interaction.fields.getTextInputValue('giveaway_winners');
+          const prize = interaction.fields.getTextInputValue('giveaway_prize');
+          const description = interaction.fields.getTextInputValue('giveaway_description');
+          return await joinGiveaway(interaction, code, winners, prize, description);
         }
         return;
       }

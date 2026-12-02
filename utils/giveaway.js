@@ -5,6 +5,8 @@ const { EmbedBuilder, MessageFlags } = require('discord.js');
 const GIVEAWAYS_FILE = path.join(__dirname, '..', 'giveaways.json');
 const MAX_TIMEOUT = 2147483647;
 const giveaways = new Map();
+const wonUsersByCode = new Map();
+const codeEndQueues = new Map();
 
 function saveGiveaways() {
 	const data = Array.from(giveaways.values());
@@ -22,6 +24,169 @@ function loadGiveaways() {
 	} catch {
 		console.log('No giveaways.json found, starting fresh.');
 	}
+}
+
+async function getMissingGuilds(client, guildIds, userId) {
+	const uniqueIds = [...new Set(guildIds.filter(Boolean))];
+	const missing = [];
+	for (const guildId of uniqueIds) {
+		const guild = await client.guilds.fetch(guildId).catch(() => null);
+		if (!guild) {
+			missing.push(guildId);
+			continue;
+		}
+		const member = await guild.members.fetch(userId).catch(() => null);
+		if (!member) {
+			missing.push(guild.name);
+		}
+	}
+	return missing;
+}
+
+async function pickEligibleWinners(
+	client,
+	participantIds,
+	winnersCount,
+	requiredGuildIds = [],
+	onSkip = null,
+) {
+	const uniqueGuildIds = [...new Set(requiredGuildIds.filter(Boolean))];
+	const shuffled = [...participantIds].sort(() => Math.random() - 0.5);
+	const winners = [];
+
+	for (const userId of shuffled) {
+		if (winners.length >= winnersCount) break;
+		if (uniqueGuildIds.length > 1) {
+			const missing = await getMissingGuilds(client, uniqueGuildIds, userId);
+			if (missing.length > 0) {
+				if (onSkip) await onSkip(userId, missing);
+				continue;
+			}
+		}
+		winners.push(userId);
+	}
+
+	return winners;
+}
+
+function getLinkedGiveaways(code) {
+	if (!code) return [];
+	const normalized = code.trim().toLowerCase();
+	if (!normalized) return [];
+	return Array.from(giveaways.values()).filter((g) => g.code === normalized);
+}
+
+function buildActiveEmbed({
+	prize,
+	description,
+	winnersCount,
+	code,
+	requiredServerLine,
+	endTime,
+	hostText,
+}) {
+	const endTimestamp = Math.floor(endTime / 1000);
+	const lines = [code ? `**Prize:**\n${prize}` : `**Prize:** ${prize}`];
+	if (description) lines.push(`**Description:** ${description}`);
+	if (!code) lines.push(`**Winners:** ${winnersCount} winner(s)`);
+	if (requiredServerLine) {
+		lines.push(`**Required Server(s):** ${requiredServerLine}`);
+	}
+	lines.push(`**Ends:** <t:${endTimestamp}:R> (<t:${endTimestamp}:f>)`);
+	lines.push(`**Hosted by:** ${hostText}`);
+
+	return new EmbedBuilder()
+		.setColor('#4dabf7')
+		.setTitle('🎉 Giveaway')
+		.setDescription(lines.join('\n'))
+		.setFooter({ text: 'React 🎉 to enter!' })
+		.setTimestamp(endTime);
+}
+
+function formatServerLabel(guildName, inviteUrl) {
+	return inviteUrl ? `[${guildName}](${inviteUrl})` : guildName;
+}
+
+function formatLinkedPrizeEntry(guildName, inviteUrl, winnersCount, prize) {
+	return `- ${formatServerLabel(guildName, inviteUrl)} — ${winnersCount}x ${prize}`;
+}
+
+async function createChannelInvite(channel) {
+	try {
+		const invite = await channel.createInvite({ maxAge: 0, maxUses: 0 });
+		return invite.url;
+	} catch {
+		return null;
+	}
+}
+
+async function syncLinkedGiveaways(client, code) {
+	const linked = getLinkedGiveaways(code);
+	if (linked.length === 0) return null;
+
+	const guildMap = new Map();
+	for (const g of linked) {
+		if (!g.guildId || guildMap.has(g.guildId)) continue;
+		let name = g.guildName;
+		if (!name) {
+			const fetched = await client.guilds.fetch(g.guildId).catch(() => null);
+			name = fetched?.name ?? g.guildId;
+		}
+		guildMap.set(g.guildId, { name, inviteUrl: g.inviteUrl ?? null });
+	}
+
+	const combinedPrize = linked
+		.filter((g) => g.prize)
+		.map((g) => {
+			const info = guildMap.get(g.guildId);
+			const name = info?.name ?? g.guildName ?? 'Server';
+			const inviteUrl = g.inviteUrl ?? info?.inviteUrl ?? null;
+			return formatLinkedPrizeEntry(name, inviteUrl, g.winnersCount ?? 1, g.prize);
+		})
+		.join('\n');
+
+	const requiredServerLine =
+		guildMap.size > 0
+			? Array.from(guildMap.entries())
+					.map(
+						([gid, info]) =>
+							`${formatServerLabel(info.name, info.inviteUrl)} (\`${gid}\`)`,
+					)
+					.join(', ')
+			: null;
+
+	if (linked.length > 1) {
+		for (const g of linked) {
+			try {
+				const channel = await client.channels.fetch(g.channelId).catch(() => null);
+				if (!channel || !channel.isTextBased()) continue;
+				const message = await channel.messages.fetch(g.messageId).catch(() => null);
+				if (!message) continue;
+				if (message.embeds[0]?.title === '🎉 Giveaway Ended') continue;
+
+				const updatedEmbed = buildActiveEmbed({
+					prize: combinedPrize,
+					description: g.description,
+					winnersCount: g.winnersCount,
+					code: g.code,
+					requiredServerLine,
+					endTime: g.endTime,
+					hostText: g.hostText,
+				});
+
+				await message.edit({ embeds: [updatedEmbed] });
+			} catch (err) {
+				console.error(`Error syncing linked giveaway ${g.messageId}:`, err);
+			}
+		}
+	}
+
+	return {
+		combinedPrize,
+		requiredServerLine,
+		guildIds: Array.from(guildMap.keys()),
+		count: linked.length,
+	};
 }
 
 function scheduleEnd(client, channelId, messageId, endTime) {
@@ -75,6 +240,7 @@ async function startGiveaway(
 	winnersStr,
 	prize,
 	description,
+	codeInput = '',
 ) {
 	await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
@@ -94,111 +260,293 @@ async function startGiveaway(
 		return;
 	}
 
-	const endTime = Date.now() + durationMs;
-	const endTimestamp = Math.floor(endTime / 1000);
+	if (!interaction.channel || !interaction.channel.isTextBased()) {
+		await interaction.editReply('Error: Could not find a valid channel.');
+		return;
+	}
 
-	const embed = new EmbedBuilder()
-		.setColor('#4dabf7')
-		.setTitle('🎉 Giveaway')
-		.setDescription(
-			`**Prize:** ${prize}${
-				description ? `\n**Description:** ${description}` : ''
-			}\n**Winners:** ${winnersCount} winner(s)\n**Ends:** <t:${endTimestamp}:R> (<t:${endTimestamp}:f>)\n**Hosted by:** ${
-				interaction.user
-			}`,
-		)
-		.setFooter({ text: 'React 🎉 to enter!' })
-		.setTimestamp(endTime);
+	const normalizedCode = codeInput ? codeInput.trim().toLowerCase() : null;
+	if (normalizedCode && getLinkedGiveaways(normalizedCode).length > 0) {
+		await interaction.editReply(
+			`Code \`${normalizedCode}\` is already in use by an active giveaway. Use \`/joingiveaway\` to join it.`,
+		);
+		return;
+	}
+
+	const endTime = Date.now() + durationMs;
+	const channel = interaction.channel;
+	const guildId = channel.guildId ?? null;
+	const guildName = interaction.guild?.name ?? guildId ?? 'Unknown Server';
+	const hostText = `${interaction.user}`;
+	const inviteUrl = normalizedCode ? await createChannelInvite(channel) : null;
+
+	const initialRequiredServerLine =
+		normalizedCode && guildId
+			? `${formatServerLabel(guildName, inviteUrl)} (\`${guildId}\`)`
+			: null;
+	const initialPrize = normalizedCode
+		? formatLinkedPrizeEntry(guildName, inviteUrl, winnersCount, prize)
+		: prize;
+
+	const embed = buildActiveEmbed({
+		prize: initialPrize,
+		description,
+		winnersCount,
+		code: normalizedCode,
+		requiredServerLine: initialRequiredServerLine,
+		endTime,
+		hostText,
+	});
+
+	const message = await channel.send({ embeds: [embed] });
+	await message.react('🎉');
+
+	giveaways.set(message.id, {
+		channelId: channel.id,
+		messageId: message.id,
+		guildId,
+		guildName,
+		inviteUrl,
+		prize,
+		description: description || null,
+		winnersCount,
+		hostText,
+		endTime,
+		code: normalizedCode,
+	});
+	saveGiveaways();
+
+	scheduleEnd(interaction.client, channel.id, message.id, endTime);
+
+	if (normalizedCode) {
+		await interaction.editReply(
+			`Giveaway started with code \`${normalizedCode}\`! Other servers can use \`/joingiveaway\` with this code to join. 🎉`,
+		);
+	} else {
+		await interaction.editReply('Giveaway started! 🎉');
+	}
+}
+
+async function joinGiveaway(
+	interaction,
+	codeInput,
+	winnersStr,
+	prize,
+	description,
+) {
+	await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+	const normalizedCode = codeInput.trim().toLowerCase();
+	const linked = getLinkedGiveaways(normalizedCode);
+	if (linked.length === 0) {
+		await interaction.editReply(
+			`No active giveaway found with code \`${normalizedCode}\`.`,
+		);
+		return;
+	}
+
+	const winnersCount = parseInt(winnersStr, 10);
+	if (isNaN(winnersCount) || winnersCount < 1) {
+		await interaction.editReply(
+			'Invalid number of winners! Must be at least 1.',
+		);
+		return;
+	}
 
 	if (!interaction.channel || !interaction.channel.isTextBased()) {
 		await interaction.editReply('Error: Could not find a valid channel.');
 		return;
 	}
 
+	const endTime = linked[0].endTime;
 	const channel = interaction.channel;
-	const message = await channel.send({ embeds: [embed] });
+	const guildId = channel.guildId ?? null;
+	const guildName = interaction.guild?.name ?? guildId ?? 'Unknown Server';
+	const hostText = `${interaction.user}`;
+	const inviteUrl = await createChannelInvite(channel);
 
+	const embed = buildActiveEmbed({
+		prize: formatLinkedPrizeEntry(guildName, inviteUrl, winnersCount, prize),
+		description,
+		winnersCount,
+		code: normalizedCode,
+		requiredServerLine: guildId
+			? `${formatServerLabel(guildName, inviteUrl)} (\`${guildId}\`)`
+			: null,
+		endTime,
+		hostText,
+	});
+
+	const message = await channel.send({ embeds: [embed] });
 	await message.react('🎉');
 
 	giveaways.set(message.id, {
 		channelId: channel.id,
 		messageId: message.id,
+		guildId,
+		guildName,
+		inviteUrl,
+		prize,
+		description: description || null,
+		winnersCount,
+		hostText,
 		endTime,
+		code: normalizedCode,
 	});
 	saveGiveaways();
 
+	const syncResult = await syncLinkedGiveaways(
+		interaction.client,
+		normalizedCode,
+	);
+
 	scheduleEnd(interaction.client, channel.id, message.id, endTime);
 
-	await interaction.editReply('Giveaway started! 🎉');
+	await interaction.editReply(
+		`Joined giveaway \`${normalizedCode}\` (${syncResult?.count ?? linked.length + 1} servers synced)! 🎉`,
+	);
 }
 
 async function endGiveaway(client, channelId, messageId) {
-	giveaways.delete(messageId);
-	saveGiveaways();
+	const saved = giveaways.get(messageId);
+	const code = saved?.code ?? null;
 
-	try {
-		const channel = await client.channels.fetch(channelId);
-		if (!channel || !channel.isTextBased()) return;
+	const run = async () => {
+		const linkedGuildIds = code
+			? getLinkedGiveaways(code).map((g) => g.guildId)
+			: [];
 
-		const message = await channel.messages.fetch(messageId);
+		giveaways.delete(messageId);
+		saveGiveaways();
 
-		// Skip if already ended
-		const existingEmbed = message.embeds[0];
-		if (existingEmbed?.title === '🎉 Giveaway Ended') return;
+		try {
+			const channel = await client.channels.fetch(channelId);
+			if (!channel || !channel.isTextBased()) return;
 
-		const desc = existingEmbed?.description ?? '';
-		const prizeMatch = desc.match(/\*\*Prize:\*\* (.+)/);
-		const winnersMatch = desc.match(/\*\*Winners:\*\* (\d+)/);
-		const prize = prizeMatch?.[1] ?? 'Unknown';
-		const descriptionMatch = desc.match(/\*\*Description:\*\* (.+)/);
-		const description = descriptionMatch?.[1] ?? null;
-		const winnersCount = parseInt(winnersMatch?.[1] ?? '1', 10);
-		const hostMatch = desc.match(/\*\*Hosted by:\*\* (.+)/);
-		const hostText = hostMatch?.[1] ?? 'Unknown';
-		const endsMatch = desc.match(/\*\*Ends:\*\* (.+)/);
-		const endsText = endsMatch?.[1] ?? '';
+			const message = await channel.messages.fetch(messageId);
 
-		// Get 🎉 reaction users (excluding bot)
-		const reaction = message.reactions.cache.get('🎉');
-		let participantIds = [];
-		if (reaction) {
-			const users = await reaction.users.fetch();
-			participantIds = users
-				.filter((u) => u.id !== client.user.id)
-				.map((u) => u.id);
-		}
+			// Skip if already ended
+			const existingEmbed = message.embeds[0];
+			if (existingEmbed?.title === '🎉 Giveaway Ended') return;
 
-		const shuffled = participantIds.sort(() => Math.random() - 0.5);
-		const winners = shuffled.slice(0, winnersCount);
-
-		if (winners.length > 0) {
-			await channel.send(
-				`🎉 Congratulations ${winners
-					.map((id) => `<@${id}>`)
-					.join(', ')}! You won **${prize}**!`,
+			const desc = existingEmbed?.description ?? '';
+			const prizeBlockMatch = desc.match(
+				/\*\*Prize:\*\*\s*([\s\S]*?)(?=\n\*\*(?:Description|Winners|Required Server|Ends|Hosted by):)/,
 			);
-		} else {
-			await channel.send('No one entered the giveaway.');
-		}
+			const prizeDisplay =
+				prizeBlockMatch?.[1]?.trim() ?? saved?.prize ?? 'Unknown';
+			const ownPrize = saved?.prize ?? prizeDisplay;
+			const winPrizeText = code ? `1x ${ownPrize}` : ownPrize;
+			const winnersMatch = desc.match(/\*\*Winners:\*\* (\d+)/);
+			const descriptionMatch = desc.match(/\*\*Description:\*\* (.+)/);
+			const description = descriptionMatch?.[1] ?? saved?.description ?? null;
+			const winnersCount = parseInt(
+				winnersMatch?.[1] ?? String(saved?.winnersCount ?? 1),
+				10,
+			);
+			const hostMatch = desc.match(/\*\*Hosted by:\*\* (.+)/);
+			const hostText = hostMatch?.[1] ?? saved?.hostText ?? 'Unknown';
+			const endsMatch = desc.match(/\*\*Ends:\*\* (.+)/);
+			const endsText = endsMatch?.[1] ?? '';
+			const requiredServerMatch = desc.match(
+				/\*\*Required Server(?:\(s\))?:\*\* (.+)/,
+			);
+			const requiredServerLine = requiredServerMatch?.[1] ?? null;
+			const parsedGuildIds = requiredServerLine
+				? [...requiredServerLine.matchAll(/\(`(\d+)`\)/g)].map((m) => m[1])
+				: [];
 
-		const endedEmbed = new EmbedBuilder()
-			.setColor('#808080')
-			.setTitle('🎉 Giveaway Ended')
-			.setDescription(
-				`**Prize:** ${prize}${
-					description ? `\n**Description:** ${description}` : ''
-				}\n**Winners:** ${
+			const allRequiredGuildIds = [
+				...new Set([
+					channel.guildId,
+					...linkedGuildIds,
+					...parsedGuildIds,
+				].filter(Boolean)),
+			];
+
+			// Get 🎉 reaction users (excluding bot and users who already won in another server with the same code)
+			const reaction = message.reactions.cache.get('🎉');
+			const alreadyWon = code ? wonUsersByCode.get(code) : null;
+			let participantIds = [];
+			if (reaction) {
+				const users = await reaction.users.fetch();
+				participantIds = users
+					.filter((u) => u.id !== client.user.id)
+					.filter((u) => !alreadyWon?.has(u.id))
+					.map((u) => u.id);
+			}
+
+			// Auto-reroll: skip participants who are not in all required servers
+			const winners = await pickEligibleWinners(
+				client,
+				participantIds,
+				winnersCount,
+				allRequiredGuildIds,
+				async (userId, missingGuilds) => {
+					await channel.send(
+						`⚠️ **Auto-reroll:** <@${userId}> is not eligible (not in server(s): **${missingGuilds.join(', ')}**), rerolling...`,
+					);
+				},
+			);
+
+			if (code && winners.length > 0) {
+				if (!wonUsersByCode.has(code)) wonUsersByCode.set(code, new Set());
+				for (const id of winners) wonUsersByCode.get(code).add(id);
+			}
+
+			if (winners.length > 0) {
+				await channel.send(
+					`🎉 Congratulations ${winners
+						.map((id) => `<@${id}>`)
+						.join(', ')}! You won **${winPrizeText}**!`,
+				);
+			} else {
+				await channel.send('No eligible participants entered the giveaway.');
+			}
+
+			const endedLines = [
+				prizeDisplay.includes('\n') || prizeDisplay.startsWith('- ')
+					? `**Prize:**\n${prizeDisplay}`
+					: `**Prize:** ${prizeDisplay}`,
+			];
+			if (description) endedLines.push(`**Description:** ${description}`);
+			endedLines.push(
+				`**Winners:** ${
 					winners.length > 0
 						? winners.map((id) => `<@${id}>`).join(', ')
 						: 'No participants'
-				}\n${endsText ? `**Ends:** ${endsText}\n` : ''}**Hosted by:** ${hostText}`,
-			)
-			.setFooter({ text: 'Giveaway ended' })
-			.setTimestamp();
+				}`,
+			);
+			if (requiredServerLine) {
+				endedLines.push(`**Required Server(s):** ${requiredServerLine}`);
+			}
+			if (endsText) endedLines.push(`**Ends:** ${endsText}`);
+			endedLines.push(`**Hosted by:** ${hostText}`);
 
-		await message.edit({ embeds: [endedEmbed] });
-	} catch (e) {
-		console.error('Error ending giveaway:', e);
+			const endedEmbed = new EmbedBuilder()
+				.setColor('#808080')
+				.setTitle('🎉 Giveaway Ended')
+				.setDescription(endedLines.join('\n'))
+				.setFooter({ text: 'Giveaway ended' })
+				.setTimestamp();
+
+			await message.edit({ embeds: [endedEmbed] });
+		} catch (e) {
+			console.error('Error ending giveaway:', e);
+		}
+	};
+
+	if (code) {
+		const prev = codeEndQueues.get(code) ?? Promise.resolve();
+		const next = prev.then(run, run);
+		codeEndQueues.set(code, next);
+		await next;
+		if (codeEndQueues.get(code) === next && getLinkedGiveaways(code).length === 0) {
+			codeEndQueues.delete(code);
+			wonUsersByCode.delete(code);
+		}
+	} else {
+		await run();
 	}
 }
 
@@ -214,8 +562,28 @@ function initGiveawayCron(client) {
 	}
 }
 
+function getRequiredGuildIds(messageId) {
+	if (giveaways.size === 0) {
+		loadGiveaways();
+	}
+	const g = giveaways.get(messageId);
+	if (!g?.code) return [];
+	const guildIds = [
+		...new Set(
+			getLinkedGiveaways(g.code)
+				.map((item) => item.guildId)
+				.filter(Boolean),
+		),
+	];
+	return guildIds.length > 1 ? guildIds : [];
+}
+
 module.exports = {
 	startGiveaway,
+	joinGiveaway,
 	endGiveaway,
 	initGiveawayCron,
+	getMissingGuilds,
+	getRequiredGuildIds,
+	pickEligibleWinners,
 };

@@ -3,6 +3,7 @@ const {
 	EmbedBuilder,
 	MessageFlags,
 } = require('discord.js');
+const { pickEligibleWinners } = require('../utils/giveaway');
 
 module.exports = {
 	data: new SlashCommandBuilder()
@@ -73,18 +74,36 @@ module.exports = {
 		}
 
 		const desc = embed.description ?? '';
-		const prizeMatch = desc.match(/\*\*Prize:\*\* (.+)/);
-		const winnersMatch = desc.match(/\*\*Winners:\*\* (\d+)/);
-		const prize = prizeMatch?.[1] ?? 'Unknown';
+		const prizeBlockMatch = desc.match(
+			/\*\*Prize:\*\*\s*([\s\S]*?)(?=\n\*\*(?:Description|Winners|Required Server|Ends|Hosted by):)/,
+		);
+		const prizeDisplay = prizeBlockMatch?.[1]?.trim() ?? 'Unknown';
+		const serverPrizeLine = prizeDisplay
+			.split('\n')
+			.find((line) => line.includes(guild.name));
+		const serverPrizeMatch = serverPrizeLine?.match(/—\s*\d+x\s+(.+)$/);
+		const winPrizeText = serverPrizeMatch
+			? `1x ${serverPrizeMatch[1].trim()}`
+			: prizeDisplay;
 		const descriptionMatch = desc.match(/\*\*Description:\*\* (.+)/);
 		const description = descriptionMatch?.[1] ?? null;
-		const winnersCount = parseInt(winnersMatch?.[1] ?? '1', 10);
+		const existingWinnerIds = [...desc.matchAll(/<@(\d+)>/g)].map((m) => m[1]);
+		const winnersMatch = desc.match(/\*\*Winners:\*\* (\d+)/);
+		const winnersCount = parseInt(
+			winnersMatch?.[1] ?? String(existingWinnerIds.length || 1),
+			10,
+		);
 		const hostMatch = desc.match(/\*\*Hosted by:\*\* (.+)/);
 		const hostText = hostMatch?.[1] ?? 'Unknown';
 		const endsMatch = desc.match(/\*\*Ends:\*\* (.+)/);
 		const endsText = endsMatch?.[1] ?? '';
-
-		const existingWinnerIds = [...desc.matchAll(/<@(\d+)>/g)].map((m) => m[1]);
+		const requiredServerMatch = desc.match(
+			/\*\*Required Server(?:\(s\))?:\*\* (.+)/,
+		);
+		const requiredServerLine = requiredServerMatch?.[1] ?? null;
+		const requiredGuildIds = requiredServerLine
+			? [...requiredServerLine.matchAll(/\(`(\d+)`\)/g)].map((m) => m[1])
+			: [];
 
 		const reaction = giveawayMessage.reactions.cache.get('🎉');
 		let participantIds = [];
@@ -100,34 +119,56 @@ module.exports = {
 			participantIds = participantIds.filter((id) => id !== specificWinner.id);
 		}
 
-		if (participantIds.length === 0) {
+		const channel = giveawayMessage.channel;
+		const allRequiredGuildIds =
+			requiredGuildIds.length > 0 ? [guild.id, ...requiredGuildIds] : [];
+
+		const winners = await pickEligibleWinners(
+			interaction.client,
+			participantIds,
+			winnersCount,
+			allRequiredGuildIds,
+			async (userId, missingGuilds) => {
+				await channel.send(
+					`⚠️ **Auto-reroll:** <@${userId}> is not eligible (not in server(s): **${missingGuilds.join(', ')}**), rerolling...`,
+				);
+			},
+		);
+
+		if (winners.length === 0) {
 			await interaction.editReply('No eligible participants found.');
 			return;
 		}
-
-		const shuffled = participantIds.sort(() => Math.random() - 0.5);
-		const winners = shuffled.slice(0, winnersCount);
 
 		const reasonText = reason ? `\n**Reason:** ${reason}` : '';
 		const rerollFooter = reason
 			? `-# Last reroll by ${interaction.user} — ${reason}`
 			: `-# Last reroll by ${interaction.user}`;
 
-		const channel = giveawayMessage.channel;
 		await channel.send(
 			`🎉 **Reroll!** Congratulations ${winners
 				.map((id) => `<@${id}>`)
-				.join(', ')}! You won **${prize}**!${reasonText}`,
+				.join(', ')}! You won **${winPrizeText}**!${reasonText}`,
 		);
 
+		const updatedLines = [
+			prizeDisplay.includes('\n') || prizeDisplay.startsWith('- ')
+				? `**Prize:**\n${prizeDisplay}`
+				: `**Prize:** ${prizeDisplay}`,
+		];
+		if (description) updatedLines.push(`**Description:** ${description}`);
+		updatedLines.push(
+			`**Winners:** ${winners.map((id) => `<@${id}>`).join(', ')}`,
+		);
+		if (requiredServerLine) {
+			updatedLines.push(`**Required Server(s):** ${requiredServerLine}`);
+		}
+		if (endsText) updatedLines.push(`**Ends:** ${endsText}`);
+		updatedLines.push(`**Hosted by:** ${hostText}`);
+		updatedLines.push(rerollFooter);
+
 		const updatedEmbed = EmbedBuilder.from(embed)
-			.setDescription(
-				`**Prize:** ${prize}${
-					description ? `\n**Description:** ${description}` : ''
-				}\n**Winners:** ${winners.map((id) => `<@${id}>`).join(', ')}\n${
-					endsText ? `**Ends:** ${endsText}\n` : ''
-				}**Hosted by:** ${hostText}\n${rerollFooter}`,
-			)
+			.setDescription(updatedLines.join('\n'))
 			.setTimestamp();
 
 		await giveawayMessage.edit({ embeds: [updatedEmbed] });

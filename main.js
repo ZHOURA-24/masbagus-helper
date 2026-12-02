@@ -1,7 +1,12 @@
 require('dotenv').config();
 
 const fs = require('fs');
-const { Client, GatewayIntentBits, Collection } = require('discord.js');
+const {
+	Client,
+	GatewayIntentBits,
+	Partials,
+	Collection,
+} = require('discord.js');
 
 const client = new Client({
 	intents: [
@@ -11,6 +16,7 @@ const client = new Client({
 		GatewayIntentBits.MessageContent,
 		GatewayIntentBits.GuildMessageReactions,
 	],
+	partials: [Partials.Message, Partials.Channel, Partials.Reaction],
 });
 
 const commandFiles = fs

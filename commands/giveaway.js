@@ -44,14 +44,28 @@ module.exports = {
 			.setPlaceholder('Describe the giveaway in detail...')
 			.setRequired(false);
 
+		const codeInput = new TextInputBuilder()
+			.setCustomId('giveaway_code')
+			.setLabel('Giveaway Code (Optional)')
+			.setStyle(TextInputStyle.Short)
+			.setPlaceholder('Example: 12345')
+			.setRequired(false);
+
 		const durationRow = new ActionRowBuilder().addComponents(durationInput);
 		const winnersRow = new ActionRowBuilder().addComponents(winnersInput);
 		const prizeRow = new ActionRowBuilder().addComponents(prizeInput);
 		const descriptionRow = new ActionRowBuilder().addComponents(
 			descriptionInput,
 		);
+		const codeRow = new ActionRowBuilder().addComponents(codeInput);
 
-		modal.addComponents(durationRow, winnersRow, prizeRow, descriptionRow);
+		modal.addComponents(
+			durationRow,
+			winnersRow,
+			prizeRow,
+			descriptionRow,
+			codeRow,
+		);
 
 		await interaction.showModal(modal);
 	},
