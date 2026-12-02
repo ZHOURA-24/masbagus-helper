@@ -4,6 +4,7 @@ const ticketmsg = require('../commands/ticketmsg');
 const setsupport = require('../commands/setsupport');
 const setclosemsg = require('../commands/setclosemsg');
 const tickets = require('../lib/tickets');
+const { startGiveaway, joinGiveaway } = require('../utils/giveaway');
 
 async function reportError(interaction, err) {
   console.error(err);
@@ -61,6 +62,21 @@ module.exports = {
         if (interaction.customId === ticketmsg.ids.MODAL) return await ticketmsg.handleModal(interaction);
         if (interaction.customId === setsupport.ids.MODAL) return await setsupport.handleModal(interaction);
         if (interaction.customId === setclosemsg.ids.MODAL) return await setclosemsg.handleModal(interaction);
+        if (interaction.customId === 'giveaway_modal') {
+          const duration = interaction.fields.getTextInputValue('giveaway_duration');
+          const winners = interaction.fields.getTextInputValue('giveaway_winners');
+          const prize = interaction.fields.getTextInputValue('giveaway_prize');
+          const description = interaction.fields.getTextInputValue('giveaway_description');
+          const code = interaction.fields.getTextInputValue('giveaway_code').trim();
+          return await startGiveaway(interaction, duration, winners, prize, description, code);
+        }
+        if (interaction.customId === 'joingiveaway_modal') {
+          const code = interaction.fields.getTextInputValue('giveaway_code').trim();
+          const winners = interaction.fields.getTextInputValue('giveaway_winners');
+          const prize = interaction.fields.getTextInputValue('giveaway_prize');
+          const description = interaction.fields.getTextInputValue('giveaway_description');
+          return await joinGiveaway(interaction, code, winners, prize, description);
+        }
         return;
       }
     } catch (err) {

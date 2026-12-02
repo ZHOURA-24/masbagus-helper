@@ -2,6 +2,7 @@ require('dotenv').config();
 const { REST, Routes, EmbedBuilder, ActivityType } = require('discord.js');
 const config = require('../config');
 const { startReminderCron } = require('../lib/ticketReminder');
+const { initGiveawayCron } = require('../utils/giveaway');
 
 
 // Register slash commands. In production: once globally. Otherwise: to every
@@ -91,6 +92,7 @@ module.exports = {
     // 15s avoids the gateway presence-update rate limit (~5/min).
     setInterval(() => rotatePresence(client), 15000);
     startReminderCron(client);
+    initGiveawayCron(client);
   },
 };
 
