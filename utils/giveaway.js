@@ -5,6 +5,7 @@ const { EmbedBuilder, MessageFlags } = require('discord.js');
 const GIVEAWAYS_FILE = path.join(__dirname, '..', 'giveaways.json');
 const MAX_TIMEOUT = 2147483647;
 const giveaways = new Map();
+const giveawayTimers = new Map();
 const wonUsersByCode = new Map();
 const codeEndQueues = new Map();
 
@@ -126,7 +127,14 @@ async function syncLinkedGiveaways(client, code) {
 
 	const guildMap = new Map();
 	for (const g of linked) {
-		if (!g.guildId || guildMap.has(g.guildId)) continue;
+		if (!g.guildId) continue;
+		const existing = guildMap.get(g.guildId);
+		if (existing) {
+			if (!existing.inviteUrl && g.inviteUrl) {
+				existing.inviteUrl = g.inviteUrl;
+			}
+			continue;
+		}
 		let name = g.guildName;
 		if (!name) {
 			const fetched = await client.guilds.fetch(g.guildId).catch(() => null);
@@ -155,29 +163,27 @@ async function syncLinkedGiveaways(client, code) {
 					.join(', ')
 			: null;
 
-	if (linked.length > 1) {
-		for (const g of linked) {
-			try {
-				const channel = await client.channels.fetch(g.channelId).catch(() => null);
-				if (!channel || !channel.isTextBased()) continue;
-				const message = await channel.messages.fetch(g.messageId).catch(() => null);
-				if (!message) continue;
-				if (message.embeds[0]?.title === '🎉 Giveaway Ended') continue;
+	for (const g of linked) {
+		try {
+			const channel = await client.channels.fetch(g.channelId).catch(() => null);
+			if (!channel || !channel.isTextBased()) continue;
+			const message = await channel.messages.fetch(g.messageId).catch(() => null);
+			if (!message) continue;
+			if (message.embeds[0]?.title === '🎉 Giveaway Ended') continue;
 
-				const updatedEmbed = buildActiveEmbed({
-					prize: combinedPrize,
-					description: g.description,
-					winnersCount: g.winnersCount,
-					code: g.code,
-					requiredServerLine,
-					endTime: g.endTime,
-					hostText: g.hostText,
-				});
+			const updatedEmbed = buildActiveEmbed({
+				prize: combinedPrize,
+				description: g.description,
+				winnersCount: g.winnersCount,
+				code: g.code,
+				requiredServerLine,
+				endTime: g.endTime,
+				hostText: g.hostText,
+			});
 
-				await message.edit({ embeds: [updatedEmbed] });
-			} catch (err) {
-				console.error(`Error syncing linked giveaway ${g.messageId}:`, err);
-			}
+			await message.edit({ embeds: [updatedEmbed] });
+		} catch (err) {
+			console.error(`Error syncing linked giveaway ${g.messageId}:`, err);
 		}
 	}
 
@@ -189,7 +195,17 @@ async function syncLinkedGiveaways(client, code) {
 	};
 }
 
+function clearGiveawayTimer(messageId) {
+	const timer = giveawayTimers.get(messageId);
+	if (timer) {
+		clearTimeout(timer);
+		giveawayTimers.delete(messageId);
+	}
+}
+
 function scheduleEnd(client, channelId, messageId, endTime) {
+	clearGiveawayTimer(messageId);
+
 	const remaining = endTime - Date.now();
 	if (remaining <= 0) {
 		endGiveaway(client, channelId, messageId);
@@ -201,16 +217,20 @@ function scheduleEnd(client, channelId, messageId, endTime) {
 	);
 
 	if (remaining > MAX_TIMEOUT) {
-		setTimeout(() => {
+		const timer = setTimeout(() => {
+			giveawayTimers.delete(messageId);
 			scheduleEnd(client, channelId, messageId, endTime);
 		}, MAX_TIMEOUT);
+		giveawayTimers.set(messageId, timer);
 		return;
 	}
 
-	setTimeout(() => {
+	const timer = setTimeout(() => {
+		giveawayTimers.delete(messageId);
 		console.log(`[Timeout] Ending giveaway ${messageId}`);
 		endGiveaway(client, channelId, messageId);
 	}, remaining);
+	giveawayTimers.set(messageId, timer);
 }
 
 function parseDuration(input) {
@@ -408,10 +428,13 @@ async function joinGiveaway(
 }
 
 async function endGiveaway(client, channelId, messageId) {
+	clearGiveawayTimer(messageId);
 	const saved = giveaways.get(messageId);
-	const code = saved?.code ?? null;
+	if (!saved) return;
+	const code = saved.code ?? null;
 
 	const run = async () => {
+		if (!giveaways.has(messageId)) return;
 		const linkedGuildIds = code
 			? getLinkedGiveaways(code).map((g) => g.guildId)
 			: [];
@@ -578,10 +601,98 @@ function getRequiredGuildIds(messageId) {
 	return guildIds.length > 1 ? guildIds : [];
 }
 
+function getGiveawayById(messageId) {
+	return giveaways.get(messageId) ?? null;
+}
+
+function getAccessibleGiveaways(guildId, codeInput = '') {
+	const all = Array.from(giveaways.values());
+	const normalizedCode = codeInput ? codeInput.trim().toLowerCase() : '';
+
+	const guildCodes = new Set(
+		all
+			.filter((g) => g.guildId === guildId && g.code)
+			.map((g) => g.code),
+	);
+
+	if (normalizedCode) {
+		if (!guildCodes.has(normalizedCode)) return [];
+		return all.filter((g) => g.code === normalizedCode);
+	}
+
+	return all.filter(
+		(g) => g.guildId === guildId || (g.code && guildCodes.has(g.code)),
+	);
+}
+
+function isGiveawayAccessible(guildId, messageId) {
+	const target = giveaways.get(messageId);
+	if (!target) return false;
+	if (target.guildId === guildId) return true;
+	if (!target.code) return false;
+	return getLinkedGiveaways(target.code).some((g) => g.guildId === guildId);
+}
+
+async function removeGiveawayPrize(client, messageId) {
+	const target = giveaways.get(messageId);
+	if (!target) {
+		return { ok: false, reason: 'not_found' };
+	}
+
+	clearGiveawayTimer(messageId);
+	giveaways.delete(messageId);
+	saveGiveaways();
+
+	let messageDeleted = false;
+	try {
+		const channel = await client.channels.fetch(target.channelId).catch(() => null);
+		if (channel && channel.isTextBased()) {
+			const message = await channel.messages.fetch(target.messageId).catch(() => null);
+			if (message) {
+				try {
+					await message.delete();
+					messageDeleted = true;
+				} catch (deleteErr) {
+					console.error(
+						`Error deleting removed giveaway message ${target.messageId}:`,
+						deleteErr,
+					);
+					const cancelledEmbed = new EmbedBuilder()
+						.setColor('#808080')
+						.setTitle('🎉 Giveaway Removed')
+						.setDescription(
+							`This prize (**${target.winnersCount ?? 1}x ${target.prize}**) was removed from the giveaway.`,
+						)
+						.setTimestamp();
+					await message.edit({ embeds: [cancelledEmbed] }).catch(() => null);
+				}
+			}
+		}
+	} catch (err) {
+		console.error(`Error cleaning up removed giveaway ${target.messageId}:`, err);
+	}
+
+	let syncResult = null;
+	if (target.code) {
+		syncResult = await syncLinkedGiveaways(client, target.code);
+	}
+
+	return {
+		ok: true,
+		removed: target,
+		messageDeleted,
+		remainingCount: syncResult?.count ?? 0,
+	};
+}
+
 module.exports = {
 	startGiveaway,
 	joinGiveaway,
 	endGiveaway,
+	removeGiveawayPrize,
+	getGiveawayById,
+	getAccessibleGiveaways,
+	isGiveawayAccessible,
 	initGiveawayCron,
 	getMissingGuilds,
 	getRequiredGuildIds,

@@ -3,6 +3,7 @@ const setconfig = require('../commands/setconfig');
 const ticketmsg = require('../commands/ticketmsg');
 const setsupport = require('../commands/setsupport');
 const setclosemsg = require('../commands/setclosemsg');
+const removeprize = require('../commands/removeprize');
 const tickets = require('../lib/tickets');
 const { startGiveaway, joinGiveaway } = require('../utils/giveaway');
 
@@ -31,10 +32,13 @@ module.exports = {
         return await command.execute(interaction);
       }
 
-      // --- String select (testimonial product picker) ---
+      // --- String select (testimonial product picker, giveaway prize removal) ---
       if (interaction.isStringSelectMenu()) {
         if (interaction.customId === testimonial.ids.PRODUCT_SELECT) {
           return await testimonial.handleSelect(interaction);
+        }
+        if (interaction.customId === removeprize.ids.PRIZE_SELECT) {
+          return await removeprize.handleSelect(interaction);
         }
         return;
       }
@@ -47,10 +51,16 @@ module.exports = {
         return;
       }
 
-      // --- Buttons (ticket panel) ---
+      // --- Buttons (ticket panel, giveaway prize removal) ---
       if (interaction.isButton()) {
         if (interaction.customId === tickets.ids.CREATE_BTN) return await tickets.handleCreate(interaction);
         if (interaction.customId === tickets.ids.CLOSE_BTN) return await tickets.handleClose(interaction);
+        if (
+          interaction.customId.startsWith(removeprize.ids.CONFIRM_PREFIX) ||
+          interaction.customId === removeprize.ids.CANCEL_BTN
+        ) {
+          return await removeprize.handleButton(interaction);
+        }
         return;
       }
 
