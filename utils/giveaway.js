@@ -562,28 +562,11 @@ function initGiveawayCron(client) {
 	}
 }
 
-function getRequiredGuildIds(messageId) {
-	if (giveaways.size === 0) {
-		loadGiveaways();
-	}
-	const g = giveaways.get(messageId);
-	if (!g?.code) return [];
-	const guildIds = [
-		...new Set(
-			getLinkedGiveaways(g.code)
-				.map((item) => item.guildId)
-				.filter(Boolean),
-		),
-	];
-	return guildIds.length > 1 ? guildIds : [];
-}
-
 module.exports = {
 	startGiveaway,
 	joinGiveaway,
 	endGiveaway,
 	initGiveawayCron,
 	getMissingGuilds,
-	getRequiredGuildIds,
 	pickEligibleWinners,
 };
